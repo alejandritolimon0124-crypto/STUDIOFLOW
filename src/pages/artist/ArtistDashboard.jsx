@@ -18,6 +18,7 @@ import { useApp } from '../../contexts/appContextCore'
 import { paths } from '../../routes/paths'
 import { fetchManualArtistAvailability } from '../../services/appointmentService'
 import { fetchArtistClients } from '../../services/artistClientService'
+import { fetchPaymentSettings } from '../../services/depositService'
 import { getClientById } from '../../utils/clientHelpers'
 import { formatCurrency } from '../../utils/formatters'
 import { calculateFlowPoints, addPointsToClient, vipTierThresholds } from '../../modules/loyalty/flowPointsEngine'
@@ -564,7 +565,7 @@ function ArtistDashboard({ view = 'agenda' }) {
                 <span className="professional-home-kicker">TU ESPACIO PROFESIONAL</span>
                 <h2>{artistDisplayName}</h2>
                 {studioNameLabel && <small>{studioNameLabel}</small>}
-                <p className="professional-home-message">Tu talento ya está en movimiento. Hoy es otro día para crear experiencias que tus clientas quieran repetir.</p>
+                {!activeContextIsMembership && canManageOwnAppointments && <QuickDepositRequest key={session.artist?.id} artistId={session.artist?.id} businessName={artistDisplayName} />}
                 <span className="professional-home-location">{heroLocation || 'Ubicación profesional por confirmar'}</span>
               </div>
               <div className="artist-hero-photo">
@@ -1008,6 +1009,109 @@ function ArtistDashboard({ view = 'agenda' }) {
 
     </main>
   )
+}
+
+
+function QuickDepositRequest({ artistId, businessName }) {
+  const dialog = useRef(null)
+  const [open, setOpen] = useState(false)
+  const [settings, setSettings] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  const [amount, setAmount] = useState('')
+  const [kind, setKind] = useState('Anticipo')
+  const [client, setClient] = useState('')
+  const [concept, setConcept] = useState('')
+  useEffect(() => {
+    if (!open || !artistId) return undefined
+    let active = true
+    fetchPaymentSettings('artist', artistId).then((data) => {
+      if (!active) return
+      setSettings(data)
+      if (data.deposit_kind === 'fixed' && Number(data.deposit_value) > 0) setAmount(String(data.deposit_value))
+    }).catch(() => {
+      if (active) setFeedback('No se pudieron consultar los datos bancarios. Revisa tu conexión e inténtalo de nuevo.')
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [artistId, open])
+  const begin = () => {
+    setSettings(null); setFeedback(''); setAmount(''); setClient(''); setConcept(''); setKind('Anticipo'); setLoading(true); setOpen(true)
+    dialog.current?.showModal()
+  }
+  const close = () => { setOpen(false); setSettings(null); setFeedback(''); setLoading(false) }
+  const clabe = String(settings?.clabe || '').trim()
+  const bank = String(settings?.bank_name || '').trim()
+  const holder = String(settings?.account_holder || '').trim()
+  const validBank = Boolean(bank && holder && /^\d{18}$/.test(clabe))
+  const validAmount = /^\d+(\.\d{1,2})?$/.test(amount) && Number(amount) > 0 && Number(amount) <= 9999999
+  const ready = validBank && validAmount && !loading
+  const total = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(validAmount ? Number(amount) : 0)
+  const message = [client.trim() ? 'Hola, ' + client.trim() + '.' : 'Hola.', businessName, kind + ': ' + total + ' MXN', concept.trim() && 'Concepto: ' + concept.trim(), 'Banco: ' + bank, 'Titular: ' + holder, 'CLABE interbancaria: ' + clabe, 'Por favor, comparte tu comprobante cuando realices la transferencia.'].filter(Boolean).join('\n')
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(clabe); setFeedback('CLABE copiada.') } catch { setFeedback('No se pudo copiar. Selecciona la CLABE de la tarjeta para copiarla.') }
+  }
+  const makeCard = () => {
+    const canvas = document.createElement('canvas'); canvas.width = 1080; canvas.height = 1050
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('No se pudo generar la imagen.')
+    const grad = ctx.createLinearGradient(0, 0, 1080, 1050); grad.addColorStop(0, '#33252d'); grad.addColorStop(1, '#875361')
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, 1080, 1050)
+    ctx.strokeStyle = '#d8a99b'; ctx.lineWidth = 2; ctx.strokeRect(30, 30, 1020, 990)
+    const line = (value, y, size, color = '#fff7ef', weight = 600) => {
+      ctx.fillStyle = color; ctx.font = weight + ' ' + size + 'px system-ui, sans-serif'; ctx.fillText(String(value), 78, y, 924)
+    }
+    line('STUDIO FLOW', 120, 42, '#edc4b2', 700); line(businessName, 200, 48)
+    line(kind === 'Anticipo' ? 'Anticipo de reservación' : 'Pago total', 292, 38, '#edc4b2')
+    line(total + ' MXN', 395, 82)
+    if (concept.trim()) line(concept.trim(), 478, 36)
+    if (client.trim()) line('Para: ' + client.trim(), 535, 32)
+    ctx.strokeStyle = '#ab8188'; ctx.beginPath(); ctx.moveTo(78, 580); ctx.lineTo(1002, 580); ctx.stroke()
+    line('BANCO', 650, 27, '#edc4b2'); line(bank, 705, 42)
+    line('TITULAR', 770, 27, '#edc4b2'); line(holder, 825, 42)
+    line('CLABE INTERBANCARIA', 894, 27, '#edc4b2'); line(clabe, 961, 56)
+    const url = canvas.toDataURL('image/png')
+    const bytes = Uint8Array.from(atob(url.split(',')[1]), (char) => char.charCodeAt(0))
+    return new File([bytes], 'studio-flow-solicitud-pago.png', { type: 'image/png' })
+  }
+  const download = (file) => {
+    const url = URL.createObjectURL(file); const link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const shareImage = async () => {
+    try {
+      const file = makeCard()
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({ files: [file], text: message, title: 'Solicitud de pago Studio Flow' })
+      } else { download(file); setFeedback('Tarjeta descargada. Adjunta la imagen en WhatsApp y usa Compartir por WhatsApp para enviar la CLABE en texto.') }
+    } catch (error) { if (error.name !== 'AbortError') setFeedback('No se pudo compartir la imagen. Usa Compartir por WhatsApp o Descargar tarjeta.') }
+  }
+  const panel = { display: 'grid', gap: 12, textAlign: 'left' }
+  const field = { width: '100%', minHeight: 44, padding: '10px 12px', border: '1px solid #dec8cc', borderRadius: 9, background: '#fff', color: '#49313f', font: 'inherit', boxSizing: 'border-box' }
+  const label = { display: 'grid', gap: 5, color: '#49313f', fontWeight: 600, fontSize: 14 }
+  const action = { minHeight: 44, border: '1px solid #c7aeb3', borderRadius: 9, background: '#fff', color: '#613c4a', font: 'inherit', fontWeight: 700, cursor: 'pointer', padding: 10 }
+  return <>
+    <Button disabled={!artistId} onClick={begin} style={{ margin: '8px 0', background: '#e9b7c0', color: '#35232c', border: '1px solid #edc4c7', minHeight: 40, borderRadius: 8, fontWeight: 800 }}>Solicitar anticipo</Button>
+    <dialog ref={dialog} onClose={close} aria-label="Solicitar anticipo" style={{ width: 'min(460px, calc(100vw - 24px))', maxHeight: '85dvh', margin: 'auto', padding: 18, border: '1px solid #dcc0b5', borderRadius: 16, background: '#fff9f6', color: '#49313f', boxSizing: 'border-box', overflow: 'auto', boxShadow: '0 20px 70px #27171b88' }}>
+      <div style={panel}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}><h2 style={{ margin: 0, fontSize: 22, color: '#49313f' }}>Solicitar pago</h2><button type="button" onClick={() => dialog.current?.close()} style={action}>Cerrar</button></div>
+        {loading && <p role="status">Cargando tus datos bancarios…</p>}
+        {!loading && !validBank && <p>Guarda un banco, titular y CLABE de 18 dígitos en Mi perfil para generar la tarjeta.</p>}
+        <label style={label}>Tipo de solicitud<select value={kind} onChange={(e) => setKind(e.target.value)} style={field}><option>Anticipo</option><option>Pago total</option></select></label>
+        <label style={label}>Importe (MXN)<input type="number" min="0.01" max="9999999" step="0.01" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="300.00" style={field}/></label>
+        <label style={label}>Clienta (opcional)<input maxLength={90} value={client} onChange={(e) => setClient(e.target.value)} style={field}/></label>
+        <label style={label}>Concepto (opcional)<input maxLength={120} value={concept} onChange={(e) => setConcept(e.target.value)} style={field}/></label>
+        <div style={{ display: 'grid', gap: 10, padding: 20, borderRadius: 16, border: '1px solid #d8a99b', background: 'linear-gradient(140deg,#33252d,#875361)', color: '#fff7ef', overflowWrap: 'anywhere' }}>
+          <span style={{ color: '#edc4b2', fontWeight: 700, letterSpacing: 2 }}>STUDIO FLOW</span><strong>{businessName}</strong>
+          <div style={{ textAlign: 'center', padding: '10px 0 16px', borderBottom: '1px solid #ab8188' }}><small style={{ color: '#edc4b2' }}>{kind === 'Anticipo' ? 'Anticipo de reservación' : 'Pago total'}</small><div style={{ fontSize: 35, fontWeight: 800 }}>{total} <small style={{ fontSize: 13 }}>MXN</small></div>{concept && <div>{concept}</div>}{client && <small>Para: {client}</small>}</div>
+          <small style={{ color: '#edc4b2' }}>Banco</small><strong>{bank || 'Sin registrar'}</strong><small style={{ color: '#edc4b2' }}>Titular</small><strong>{holder || 'Sin registrar'}</strong><small style={{ color: '#edc4b2' }}>CLABE interbancaria</small><strong style={{ fontSize: 21, fontVariantNumeric: 'tabular-nums', userSelect: 'text' }}>{clabe || 'Sin registrar'}</strong>
+        </div>
+        <button type="button" disabled={!validBank || loading} onClick={copy} style={{ ...action, opacity: validBank && !loading ? 1 : .5 }}>Copiar CLABE</button>
+        <button type="button" disabled={!ready} onClick={() => window.open('https://wa.me/?text=' + encodeURIComponent(message), '_blank', 'noopener,noreferrer')} style={{ ...action, background: '#227a51', borderColor: '#227a51', color: '#fff', opacity: ready ? 1 : .5 }}>Compartir por WhatsApp</button>
+        <button type="button" disabled={!ready} onClick={shareImage} style={{ ...action, opacity: ready ? 1 : .5 }}>Compartir tarjeta como imagen</button>
+        <button type="button" disabled={!ready} onClick={() => { try { download(makeCard()) } catch { setFeedback('No se pudo descargar la tarjeta.') } }} style={{ ...action, opacity: ready ? 1 : .5 }}>Descargar tarjeta</button>
+        {feedback && <small role="status" style={{ color: '#693d4c' }}>{feedback}</small>}
+      </div>
+    </dialog>
+  </>
 }
 
 export default ArtistDashboard
