@@ -19,6 +19,7 @@ import { paths } from '../../routes/paths'
 import { fetchManualArtistAvailability } from '../../services/appointmentService'
 import { fetchArtistClients } from '../../services/artistClientService'
 import { fetchPaymentSettings } from '../../services/depositService'
+import { requireSupabase } from '../../lib/supabaseClient'
 import { getClientById } from '../../utils/clientHelpers'
 import { formatCurrency } from '../../utils/formatters'
 import { calculateFlowPoints, addPointsToClient, vipTierThresholds } from '../../modules/loyalty/flowPointsEngine'
@@ -1018,6 +1019,8 @@ function QuickDepositRequest({ artistId, businessName }) {
   const [settings, setSettings] = useState(null)
   const [loading, setLoading] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const [link, setLink] = useState(null)
+  const [generating, setGenerating] = useState(false)
   const [amount, setAmount] = useState('')
   const [kind, setKind] = useState('Anticipo')
   const [client, setClient] = useState('')
@@ -1035,7 +1038,7 @@ function QuickDepositRequest({ artistId, businessName }) {
     return () => { active = false }
   }, [artistId, open])
   const begin = () => {
-    setSettings(null); setFeedback(''); setAmount(''); setClient(''); setConcept(''); setKind('Anticipo'); setLoading(true); setOpen(true)
+    setSettings(null); setLink(null); setFeedback(''); setAmount(''); setClient(''); setConcept(''); setKind('Anticipo'); setLoading(true); setOpen(true)
     dialog.current?.showModal()
   }
   const close = () => { setOpen(false); setSettings(null); setFeedback(''); setLoading(false) }
@@ -1047,6 +1050,24 @@ function QuickDepositRequest({ artistId, businessName }) {
   const ready = validBank && validAmount && !loading
   const total = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(validAmount ? Number(amount) : 0)
   const message = [client.trim() ? 'Hola, ' + client.trim() + '.' : 'Hola.', businessName, kind + ': ' + total + ' MXN', concept.trim() && 'Concepto: ' + concept.trim(), 'Banco: ' + bank, 'Titular: ' + holder, 'CLABE interbancaria: ' + clabe, 'Por favor, comparte tu comprobante cuando realices la transferencia.'].filter(Boolean).join('\n')
+  const linkKey = JSON.stringify([artistId, amount, kind, concept.trim(), bank, holder, clabe])
+  const validLink = link?.key === linkKey ? link.url : ''
+  const linkMessage = [client.trim() ? 'Hola, ' + client.trim() + '.' : 'Hola.', businessName, kind + ': ' + total + ' MXN', 'Abre esta tarjeta para copiar la CLABE y el importe de forma sencilla:', validLink, 'Por favor, comparte tu comprobante después de transferir.'].join('\n')
+  const generateLink = async () => {
+    if (!ready || generating) return
+    setGenerating(true); setFeedback('')
+    try {
+      const { data, error } = await requireSupabase().rpc('studio_flow_create_quick_payment_card', { p_artist_id: artistId, p_amount: Number(amount), p_kind: kind, p_concept: concept.trim() })
+      if (error || !/^[0-9a-f]{64}$/.test(String(data))) throw new Error('No se pudo crear la tarjeta.')
+      setLink({ key: linkKey, url: window.location.origin + '/pago/' + data + '?tipo=rapido' })
+      setFeedback('Tarjeta digital lista. Comparte el enlace con tu clienta. Vigencia: 7 días.')
+    } catch { setFeedback('No pudimos crear el enlace. Revisa tu conexión y tus datos bancarios e inténtalo de nuevo.') }
+    finally { setGenerating(false) }
+  }
+  const copyLink = async () => {
+    try { await navigator.clipboard.writeText(validLink); setFeedback('Enlace copiado.') }
+    catch { setFeedback('No se pudo copiar el enlace. Usa Compartir enlace por WhatsApp.') }
+  }
   const copy = async () => {
     try { await navigator.clipboard.writeText(clabe); setFeedback('CLABE copiada.') } catch { setFeedback('No se pudo copiar. Selecciona la CLABE de la tarjeta para copiarla.') }
   }
@@ -1081,8 +1102,8 @@ function QuickDepositRequest({ artistId, businessName }) {
       const file = makeCard()
       if (navigator.canShare?.({ files: [file] }) && navigator.share) {
         await navigator.share({ files: [file], text: message, title: 'Solicitud de pago Studio Flow' })
-      } else { download(file); setFeedback('Tarjeta descargada. Adjunta la imagen en WhatsApp y usa Compartir por WhatsApp para enviar la CLABE en texto.') }
-    } catch (error) { if (error.name !== 'AbortError') setFeedback('No se pudo compartir la imagen. Usa Compartir por WhatsApp o Descargar tarjeta.') }
+      } else { download(file); setFeedback('Tarjeta descargada. Para que tu clienta pueda copiar la CLABE, comparte también el enlace digital.') }
+    } catch (error) { if (error.name !== 'AbortError') setFeedback('No se pudo compartir la imagen. Usa el enlace digital o Descargar tarjeta.') }
   }
   const panel = { display: 'grid', gap: 12, textAlign: 'left' }
   const field = { width: '100%', minHeight: 44, padding: '10px 12px', border: '1px solid #dec8cc', borderRadius: 9, background: '#fff', color: '#49313f', font: 'inherit', boxSizing: 'border-box' }
@@ -1104,8 +1125,14 @@ function QuickDepositRequest({ artistId, businessName }) {
           <div style={{ textAlign: 'center', padding: '10px 0 16px', borderBottom: '1px solid #ab8188' }}><small style={{ color: '#edc4b2' }}>{kind === 'Anticipo' ? 'Anticipo de reservación' : 'Pago total'}</small><div style={{ fontSize: 35, fontWeight: 800 }}>{total} <small style={{ fontSize: 13 }}>MXN</small></div>{concept && <div>{concept}</div>}{client && <small>Para: {client}</small>}</div>
           <small style={{ color: '#edc4b2' }}>Banco</small><strong>{bank || 'Sin registrar'}</strong><small style={{ color: '#edc4b2' }}>Titular</small><strong>{holder || 'Sin registrar'}</strong><small style={{ color: '#edc4b2' }}>CLABE interbancaria</small><strong style={{ fontSize: 21, fontVariantNumeric: 'tabular-nums', userSelect: 'text' }}>{clabe || 'Sin registrar'}</strong>
         </div>
+        {!validLink ? <button type="button" disabled={!ready || generating} onClick={generateLink} style={{ ...action, background: '#875361', borderColor: '#875361', color: '#fff', opacity: ready && !generating ? 1 : .5 }}>{generating ? 'Generando enlace…' : 'Crear tarjeta digital'}</button> : <>
+          <a href={'https://wa.me/?text=' + encodeURIComponent(linkMessage)} target="_blank" rel="noopener noreferrer" style={{ ...action, display: 'grid', placeItems: 'center', background: '#227a51', borderColor: '#227a51', color: '#fff', textDecoration: 'none' }}>Compartir enlace por WhatsApp</a>
+          <button type="button" onClick={copyLink} style={action}>Copiar enlace</button>
+          <a href={validLink} target="_blank" rel="noopener noreferrer" style={{ ...action, textAlign: 'center', textDecoration: 'none' }}>Ver tarjeta digital</a>
+          <small>Quien tenga este enlace podrá abrir la tarjeta durante 7 días. Compártelo solo con tu clienta.</small>
+        </>}
         <button type="button" disabled={!validBank || loading} onClick={copy} style={{ ...action, opacity: validBank && !loading ? 1 : .5 }}>Copiar CLABE</button>
-        <button type="button" disabled={!ready} onClick={() => window.open('https://wa.me/?text=' + encodeURIComponent(message), '_blank', 'noopener,noreferrer')} style={{ ...action, background: '#227a51', borderColor: '#227a51', color: '#fff', opacity: ready ? 1 : .5 }}>Compartir por WhatsApp</button>
+        <button type="button" disabled={!validBank || loading} onClick={() => window.open('https://wa.me/?text=' + encodeURIComponent(clabe), '_blank', 'noopener,noreferrer')} style={{ ...action, background: '#227a51', borderColor: '#227a51', color: '#fff', opacity: validBank && !loading ? 1 : .5 }}>Enviar solo CLABE por WhatsApp</button>
         <button type="button" disabled={!ready} onClick={shareImage} style={{ ...action, opacity: ready ? 1 : .5 }}>Compartir tarjeta como imagen</button>
         <button type="button" disabled={!ready} onClick={() => { try { download(makeCard()) } catch { setFeedback('No se pudo descargar la tarjeta.') } }} style={{ ...action, opacity: ready ? 1 : .5 }}>Descargar tarjeta</button>
         {feedback && <small role="status" style={{ color: '#693d4c' }}>{feedback}</small>}
