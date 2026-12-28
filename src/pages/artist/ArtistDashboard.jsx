@@ -1049,7 +1049,6 @@ function QuickDepositRequest({ artistId, businessName }) {
   const validAmount = /^\d+(\.\d{1,2})?$/.test(amount) && Number(amount) > 0 && Number(amount) <= 9999999
   const ready = validBank && validAmount && !loading
   const total = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(validAmount ? Number(amount) : 0)
-  const message = [client.trim() ? 'Hola, ' + client.trim() + '.' : 'Hola.', businessName, kind + ': ' + total + ' MXN', concept.trim() && 'Concepto: ' + concept.trim(), 'Banco: ' + bank, 'Titular: ' + holder, 'CLABE interbancaria: ' + clabe, 'Por favor, comparte tu comprobante cuando realices la transferencia.'].filter(Boolean).join('\n')
   const linkKey = JSON.stringify([artistId, amount, kind, concept.trim(), bank, holder, clabe])
   const validLink = link?.key === linkKey ? link.url : ''
   const linkMessage = [client.trim() ? 'Hola, ' + client.trim() + '.' : 'Hola.', businessName, kind + ': ' + total + ' MXN', 'Abre esta tarjeta para copiar la CLABE y el importe de forma sencilla:', validLink, 'Por favor, comparte tu comprobante después de transferir.'].join('\n')
@@ -1098,12 +1097,21 @@ function QuickDepositRequest({ artistId, businessName }) {
     const url = URL.createObjectURL(file); const link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
   const shareImage = async () => {
+    if (!ready) return
     try {
       const file = makeCard()
-      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
-        await navigator.share({ files: [file], text: message, title: 'Solicitud de pago Studio Flow' })
-      } else { download(file); setFeedback('Tarjeta descargada. Para que tu clienta pueda copiar la CLABE, comparte también el enlace digital.') }
-    } catch (error) { if (error.name !== 'AbortError') setFeedback('No se pudo compartir la imagen. Usa el enlace digital o Descargar tarjeta.') }
+      const shareData = { files: [file], text: clabe }
+      if (navigator.canShare?.(shareData) && navigator.share) {
+        await navigator.share(shareData)
+        setFeedback('Si WhatsApp no agregó la CLABE como texto, usa Enviar solo CLABE por WhatsApp.')
+      } else {
+        download(file)
+        try {
+          await navigator.clipboard.writeText(clabe)
+          setFeedback('Tarjeta descargada y CLABE copiada. Adjunta la imagen en WhatsApp y pega los 18 dígitos en el texto.')
+        } catch { setFeedback('Tarjeta descargada. Adjunta la imagen y usa Enviar solo CLABE por WhatsApp.') }
+      }
+    } catch (error) { if (error.name !== 'AbortError') setFeedback('No se pudo compartir la imagen. Usa Descargar tarjeta y Enviar solo CLABE por WhatsApp.') }
   }
   const panel = { display: 'grid', gap: 12, textAlign: 'left' }
   const field = { width: '100%', minHeight: 44, padding: '10px 12px', border: '1px solid #dec8cc', borderRadius: 9, background: '#fff', color: '#49313f', font: 'inherit', boxSizing: 'border-box' }
@@ -1133,7 +1141,7 @@ function QuickDepositRequest({ artistId, businessName }) {
         </>}
         <button type="button" disabled={!validBank || loading} onClick={copy} style={{ ...action, opacity: validBank && !loading ? 1 : .5 }}>Copiar CLABE</button>
         <button type="button" disabled={!validBank || loading} onClick={() => window.open('https://wa.me/?text=' + encodeURIComponent(clabe), '_blank', 'noopener,noreferrer')} style={{ ...action, background: '#227a51', borderColor: '#227a51', color: '#fff', opacity: validBank && !loading ? 1 : .5 }}>Enviar solo CLABE por WhatsApp</button>
-        <button type="button" disabled={!ready} onClick={shareImage} style={{ ...action, opacity: ready ? 1 : .5 }}>Compartir tarjeta como imagen</button>
+        <button type="button" disabled={!ready} onClick={shareImage} style={{ ...action, opacity: ready ? 1 : .5 }}>Compartir imagen + CLABE</button>
         <button type="button" disabled={!ready} onClick={() => { try { download(makeCard()) } catch { setFeedback('No se pudo descargar la tarjeta.') } }} style={{ ...action, opacity: ready ? 1 : .5 }}>Descargar tarjeta</button>
         {feedback && <small role="status" style={{ color: '#693d4c' }}>{feedback}</small>}
       </div>
